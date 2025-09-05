@@ -1,0 +1,21 @@
+// Cutoff date
+CutoffDate = Date.AddMonths(Date.From(DateTime.LocalNow()), -24),
+
+// Recent
+Recent = Table.SelectRows(Source, each Date.From([OrderDate]) >= CutoffDate),
+RecentTrans = Table.AddColumn(Recent, "Granularity", each "Daily"),
+RecentRenamed = Table.RenameColumns(RecentTrans, {{"OrderDate","FactDate"}}),
+
+// Historical aggregated
+Historical = Table.SelectRows(Source, each Date.From([OrderDate]) < CutoffDate),
+HistoricalAgg = Table.Group(
+  Historical,
+  {"Year","Month"},
+  {{"TotalSales", each List.Sum([SalesAmount]), type number},
+   {"OrderCount", each List.Count([OrderID]), Int64.Type}}
+),
+HistoricalWithDate = Table.AddColumn(HistoricalAgg, "FactDate", each #date([Year],[Month],1), type date),
+HistoricalRenamed = Table.RenameColumns(HistoricalWithDate, {{"TotalSales","SalesAmount"}}),
+
+// Unified
+Fact = Table.Combine({RecentRenamed, HistoricalRenamed})

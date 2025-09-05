@@ -1,0 +1,15 @@
+CREATE VIEW vw_Sales_Fact AS
+SELECT OrderID, CAST(OrderDate AS date) AS FactDate, SalesAmount, CustomerID, 'Daily' AS Granularity
+FROM Sales
+WHERE OrderDate >= DATEADD(MONTH, -24, CAST(GETDATE() AS date))
+
+UNION ALL
+
+SELECT NULL AS OrderID,
+       DATEFROMPARTS(YEAR(OrderDate), MONTH(OrderDate), 1) AS FactDate,
+       SUM(SalesAmount) AS SalesAmount,
+       NULL AS CustomerID,
+       'Monthly' AS Granularity
+FROM Sales
+WHERE OrderDate < DATEADD(MONTH, -24, CAST(GETDATE() AS date))
+GROUP BY YEAR(OrderDate), MONTH(OrderDate);

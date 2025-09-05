@@ -1,0 +1,104 @@
+// ---------------------------
+// Unified Fact: Daily recent + Monthly historical
+// Paste into Power Query Advanced Editor for a new query.
+// Update the Source step to match your data source.
+// ---------------------------
+
+let
+    // ---------- PARAMETERS ----------
+    // KeepDailyMonths: number of months to keep at daily granularity
+    KeepDailyMonths = 24,
+
+    // ---------- SOURCE (Example: CSV/Excel) ----------
+    // Replace this with your actual source. Examples provided below.
+    // Example A: CSV / Excel file 
+    // Source = Excel.Workbook(File.Contents("C:\Data\SalesRaw.xlsx"), null, true){[Name="Sales"]}[Data],
+    // Example B: SQL - uncomment & adjust for SQL Server
+    // Source = Value.NativeQuery(Sql.Database("SERVERNAME","DBNAME"), "SELECT OrderID, OrderDate, SalesAmount, CustomerID, ProductID FROM dbo.Sales"),
+    // Example C: Folder of CSVs - uncomment if using folder
+    // Source = Csv.Document(File.Contents("C:\Data\sales_jan.csv"),[Delimiter=",", Columns=5, Encoding=65001, QuoteStyle=QuoteStyle.None]),
+
+    // ---- PLACEHOLDER SOURCE (simple table) ----
+    // If you paste as-is, this creates a tiny demo table. Replace with real Source above.
+    Source = Table.FromRecords({
+        [OrderID=1, OrderDate=#date(2023,8,10), SalesAmount=100.0, CustomerID="C001"],
+        [OrderID=2, OrderDate=#date(2024,7,01), SalesAmount=150.0, CustomerID="C002"],
+        [OrderID=3, OrderDate=#date(2022,3,15), SalesAmount=200.0, CustomerID="C003"]
+    }),
+
+    // ---------- STANDARDIZE SOURCE FIELDS ----------
+    // Ensure OrderDate is date type
+    SourceChangedType = Table.TransformColumnTypes(Source, {{"OrderDate", type date}, {"SalesAmount", type number}}),
+
+    // ---------- DEFINE CUTOFF ----------
+    TodayDate = Date.From(DateTimeZone.FixedUtcNow()), 
+    CutoffDate = Date.AddMonths(TodayDate, -KeepDailyMonths),
+
+    // ---------- SPLIT INTO RECENT (DAILY) AND HISTORICAL ----------
+    RecentRows = Table.SelectRows(SourceChangedType, each [OrderDate] >= CutoffDate),
+    HistoricalRows = Table.SelectRows(SourceChangedType, each [OrderDate] < CutoffDate),
+
+    // ---------- TRANSFORM RECENT TO UNIFIED SCHEMA ----------
+    // Rename OrderDate -> FactDate, add Granularity flag, keep relevant columns
+    RecentRenamed = Table.RenameColumns(RecentRows, {{"OrderDate", "FactDate"}}),
+    RecentWithGranularity = Table.AddColumn(RecentRenamed, "Granularity", each "Daily", type text),
+
+    // If you have extra columns needed for measures (CustomerID, ProductID) keep them as-is.
+    // If you need to reduce cardinality, consider removing or hashing high-cardinality fields here.
+
+    // ---------- AGGREGATE HISTORICAL BY MONTH ----------
+    // Add Year, Month columns to group by
+    HistoricalWithYM = Table.AddColumn(HistoricalRows, "Year", each Date.Year([OrderDate]), Int32.Type),
+    HistoricalWithYM2 = Table.AddColumn(HistoricalWithYM, "Month", each Date.Month([OrderDate]), Int32.Type),
+
+    // Group older rows to monthly aggregates. Add any aggregated measures needed here.
+    HistoricalAgg = Table.Group(
+        HistoricalWithYM2,
+        {"Year", "Month"},
+        {
+            {"SalesAmount", each List.Sum([SalesAmount]), type nullable number},
+            {"OrderCount", each List.Count([OrderID]), Int64.Type}
+            // Add more aggregated measures if needed, e.g. SUM of Quantity, AVG Price etc.
+        }
+    ),
+
+    // Create a MonthStart / FactDate for aggregated rows (use 1st day of month)
+    HistoricalWithFactDate = Table.AddColumn(
+        HistoricalAgg,
+        "FactDate",
+        each #date([Year], [Month], 1),
+        type date
+    ),
+
+    // Ensure column order & types to match Recent
+    HistoricalSelectAndRename = Table.SelectColumns(HistoricalWithFactDate, {"FactDate", "SalesAmount", "OrderCount"}),
+    HistoricalWithGranularity = Table.AddColumn(HistoricalSelectAndRename, "Granularity", each "Monthly", type text),
+
+    // If Recent has additional columns (CustomerID, ProductID) but aggregates do not, set them to null in Historical to keep schema aligned
+    // Example: add CustomerID column as null in historical if needed
+    // HistoricalAligned = Table.AddColumn(HistoricalWithGranularity, "CustomerID", each null, type text),
+
+    // ---------- HARMONIZE SCHEMAS ----------
+    // Align column names in Recent and Historical so Table.Combine works cleanly
+    // We'll ensure both tables have: FactDate, SalesAmount, OrderCount, Granularity, + optional dimensions
+    // For demo, ensure Recent has OrderCount column (1 per row) to match aggregate schema
+    RecentWithOrderCount = Table.AddColumn(RecentWithGranularity, "OrderCount", each 1, Int64.Type),
+
+    // If Recent has extra columns (CustomerID, ProductID etc.), keep them. Historical will have nulls for those columns.
+    // Build HistoricalAligned with same extra columns (as null) if needed. For demo keep only the base columns.
+    HistoricalFinal = Table.SelectColumns(HistoricalWithGranularity, {"FactDate", "SalesAmount", "OrderCount", "Granularity"}),
+    RecentFinal = Table.SelectColumns(RecentWithOrderCount, {"FactDate", "SalesAmount", "OrderCount", "Granularity"}),
+
+    // ---------- COMBINE ----------
+    UnifiedFact = Table.Combine({RecentFinal, HistoricalFinal}),
+
+    // ---------- SORT & CLEAN ----------
+    UnifiedFactSorted = Table.Sort(UnifiedFact, {{"FactDate", Order.Ascending}}),
+
+    // ---------- OPTIONAL: Remove Null Sales / Zero measures (if needed) ----------
+    UnifiedFactClean = Table.SelectRows(UnifiedFactSorted, each [SalesAmount] <> null),
+
+    // Final output
+    Fact_Sales_Agg = UnifiedFactClean
+in
+    Fact_Sales_Agg
